@@ -1,0 +1,8 @@
+# Visual Studio / IDE files
+.vs/
+*.user
+*.suo
+
+# Windows shell files
+Thumbs.db
+desktop.ini
