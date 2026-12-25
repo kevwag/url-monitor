@@ -1,6 +1,6 @@
 # URL Monitor
 
-A small Windows system-tray application that watches one URL (or IP address) and shows its status at a glance. Current version: **v1.0.2**.
+A small Windows system-tray application that watches one URL (or IP address) and shows its status at a glance. Current version: **v1.0.3**.
 
 | Tray icon | Status | What it means |
 | --- | --- | --- |
@@ -18,7 +18,7 @@ For example, `http://firelive.org/` answers `404 Not Found` from nginx even thou
 
 ## Install
 
-Run **`dist\URLMonitor-Setup-1.0.2.exe`** (about 2.1 MB) and follow the wizard. The installer:
+Run **`dist\URLMonitor-Setup-1.0.3.exe`** (about 2.1 MB) and follow the wizard. The installer:
 
 - Installs URL Monitor into its own folder: `C:\Program Files\URL Monitor`
 - Adds **URL Monitor** to the Start Menu (and optionally the desktop)
@@ -32,7 +32,7 @@ A fresh silent install does not launch the app immediately; the startup entry ru
 
 The installer requests administrator rights (UAC) because it writes to `C:\Program Files` and the machine-wide startup registry key. It is not code-signed, so Windows SmartScreen may show a warning for a new release; choose **More info > Run anyway** if you trust the download.
 
-**Upgrading from v1.0.0 or v1.0.1:** just run the newer setup. You no longer need to exit the tray app first — any running copy is stopped, replaced and restarted automatically. Your `%APPDATA%\UrlMonitor\settings.txt` is kept. Settings written by v1.0.0 (URL only) are converted to the new format and switched to Reachable mode on first launch.
+**Upgrading from v1.0.0, v1.0.1 or v1.0.2:** just run the newer setup. You do not need to exit the tray app first — any running copy is stopped, replaced and restarted automatically. Your `%APPDATA%\UrlMonitor\settings.txt` is kept. Settings written by v1.0.0 (URL only) are converted to the new format and switched to Reachable mode on first launch.
 
 **Uninstall:** use **Settings > Apps > Installed apps > URL Monitor > Uninstall** (or the Start Menu uninstall shortcut). This closes a running copy and removes the program folder, shortcuts and the startup entry. Your settings and logs in `%APPDATA%\UrlMonitor` — and any custom log file location — are left in place; delete them manually if you want a clean removal.
 
@@ -82,13 +82,13 @@ On Windows 11, new tray icons often start in the hidden overflow area. Click the
 Each time logging starts (or its settings are saved), a session header is appended to the file. Log entries are also appended; existing entries are never overwritten.
 
 ```text
-2026-12-25 14:58:23 ===== URL Monitor v1.0.2 | Full: http://127.0.0.1:18080/status | Logging: Change State =====
+2026-12-25 14:58:23 ===== URL Monitor v1.0.3 | Full: http://127.0.0.1:18080/status | Logging: Change State =====
 2026-12-25 14:58:38 [State change] Online -> Offline (HTTP 404) | http://127.0.0.1:18080/status | Full
 2026-12-25 14:58:53 [State change] Offline -> Online (HTTP 200) | http://127.0.0.1:18080/status | Full
 ```
 
 ```text
-2026-12-25 14:56:41 ===== URL Monitor v1.0.2 | Full: https://www.google.com/ | Logging: Verbose =====
+2026-12-25 14:56:41 ===== URL Monitor v1.0.3 | Full: https://www.google.com/ | Logging: Verbose =====
 2026-12-25 14:56:42 [Check] Online (HTTP 200, 756 ms) | https://www.google.com/ | Full
 ```
 
@@ -96,13 +96,13 @@ If the log file cannot be opened or written, URL Monitor shows a tray balloon an
 
 **About tab**
 
-Shows four separate quoted lines:
+Shows four separate lines:
 
 ```text
-"URL Monitor"
-"v1.0.2"
-"By Kevwag"
-"https://kevwag.github.io"
+URL Monitor
+v1.0.3
+By Kevwag
+https://kevwag.github.io
 ```
 
 ## How the status is decided
@@ -125,7 +125,7 @@ No SDK, IDE or NuGet packages are needed: the build uses the C# compiler that sh
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\build.ps1            # -> dist\UrlMonitor.exe
 powershell -ExecutionPolicy Bypass -File .\test.ps1             # runs the automated tests
-powershell -ExecutionPolicy Bypass -File .\build-installer.ps1  # builds the app and -> dist\URLMonitor-Setup-1.0.2.exe
+powershell -ExecutionPolicy Bypass -File .\build-installer.ps1  # builds the app and -> dist\URLMonitor-Setup-1.0.3.exe
 ```
 
 - `build.ps1` compiles `src\*.cs` with `csc.exe` into `dist\UrlMonitor.exe`, embedding `Assets\app.ico`.
@@ -140,7 +140,7 @@ The installer, settings panel, tray menu and logging were also verified interact
 | Path | Purpose |
 | --- | --- |
 | `dist\UrlMonitor.exe` | Built application. |
-| `dist\URLMonitor-Setup-1.0.2.exe` | Inno Setup installer (installs to `C:\Program Files\URL Monitor`, adds startup entry, closes/restarts a running instance during updates). |
+| `dist\URLMonitor-Setup-1.0.3.exe` | Inno Setup installer (installs to `C:\Program Files\URL Monitor`, adds startup entry, closes/restarts a running instance during updates). |
 | `src\Program.cs` | Entry point and single-instance mutex. |
 | `src\AppInfo.cs` | Product name, version, author and website constants. |
 | `src\UrlMonitorContext.cs` | Tray icon, menu, polling loop, blinking, settings application and lifecycle. |
@@ -154,7 +154,7 @@ The installer, settings panel, tray menu and logging were also verified interact
 | `src\UrlHelper.cs` | URL normalization (adds `https://` when no scheme is given). |
 | `src\NativeMethods.cs` | `DestroyIcon` P/Invoke used when creating icons from bitmaps. |
 | `src\IndicatorState.cs` | Checking / Online / Offline / NoInternet enum. |
-| `src\Properties\AssemblyInfo.cs` | Assembly metadata (version 1.0.2.0). |
+| `src\Properties\AssemblyInfo.cs` | Assembly metadata (version 1.0.3.0). |
 | `installer\UrlMonitor.iss` | Inno Setup script (install location, shortcuts, startup entry, uninstaller, stop/restart running instance for unattended updates). |
 | `.github\workflows\winget-release.yml` | On each published release, submits an updated winget manifest via `wingetcreate` (requires the `WINGET_TOKEN` secret once the package is listed). |
 | `Assets\app.ico` | Application icon, generated by `tools\Generate-AppIcon.ps1`. |

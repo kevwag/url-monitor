@@ -268,10 +268,10 @@ namespace UrlMonitor
             aboutLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 32f));
             aboutLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 29f));
 
-            aboutLayout.Controls.Add(CreateAboutLabel("\"" + AppInfo.ProductName + "\"", 16f, FontStyle.Bold), 0, 1);
-            aboutLayout.Controls.Add(CreateAboutLabel("\"v" + AppInfo.Version + "\"", 10f, FontStyle.Regular), 0, 2);
-            aboutLayout.Controls.Add(CreateAboutLabel("\"By " + AppInfo.Author + "\"", 10f, FontStyle.Regular), 0, 3);
-            aboutLayout.Controls.Add(CreateAboutLabel("\"" + AppInfo.Website + "\"", 10f, FontStyle.Regular), 0, 4);
+            aboutLayout.Controls.Add(CreateAboutLabel(AppInfo.ProductName, 16f, FontStyle.Bold), 0, 1);
+            aboutLayout.Controls.Add(CreateAboutLabel("v" + AppInfo.Version, 10f, FontStyle.Regular), 0, 2);
+            aboutLayout.Controls.Add(CreateAboutLabel("By " + AppInfo.Author, 10f, FontStyle.Regular), 0, 3);
+            aboutLayout.Controls.Add(CreateAboutLabel(AppInfo.Website, 10f, FontStyle.Regular), 0, 4);
 
             _aboutPage.Controls.Add(aboutLayout);
 
