@@ -264,7 +264,7 @@ namespace UrlMonitor.Tests
                 Check(changeText.Contains("Online -> Offline"), "Change State records Online -> Offline");
                 Check(changeText.Contains("Offline -> No internet connection"), "Change State records Offline -> No internet connection");
                 Check(changeText.Contains("No internet connection -> Online"), "Change State records recovery to Online");
-                Check(changeText.Contains("URL Monitor v1.0.1") && changeText.Contains("Logging: Change State"), "log header shows version and mode");
+                Check(changeText.Contains("URL Monitor v1.0.2") && changeText.Contains("Logging: Change State"), "log header shows version and mode");
 
                 // Seeded baseline: no entry for the current state, only later changes.
                 string seededPath = Path.Combine(tempDir, "seeded.log");

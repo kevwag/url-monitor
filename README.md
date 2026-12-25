@@ -1,6 +1,6 @@
 # URL Monitor
 
-A small Windows system-tray application that watches one URL (or IP address) and shows its status at a glance. Current version: **v1.0.1**.
+A small Windows system-tray application that watches one URL (or IP address) and shows its status at a glance. Current version: **v1.0.2**.
 
 | Tray icon | Status | What it means |
 | --- | --- | --- |
@@ -18,23 +18,38 @@ For example, `http://firelive.org/` answers `404 Not Found` from nginx even thou
 
 ## Install
 
-Run **`dist\URLMonitor-Setup-1.0.1.exe`** (about 2.1 MB) and follow the wizard. The installer:
+Run **`dist\URLMonitor-Setup-1.0.2.exe`** (about 2.1 MB) and follow the wizard. The installer:
 
 - Installs URL Monitor into its own folder: `C:\Program Files\URL Monitor`
 - Adds **URL Monitor** to the Start Menu (and optionally the desktop)
 - Sets URL Monitor to run automatically when you sign in
 - Registers the app in **Settings > Apps > Installed apps** with an uninstaller
-- Offers to launch URL Monitor when setup finishes
+- Offers to launch URL Monitor on the Finish page of a fresh interactive install
+- **Handles an already-running instance automatically:** setup stops any running `UrlMonitor.exe` just before copying the new files and, if it was running beforehand, starts the new version again after installation. This works for silent/unattended updates too (winget, UniGetUI, etc.), so monitoring and logging resume after a short pause with no prompts and no manual exit step.
+- Stops a running copy during uninstall as well, without restarting it
+
+A fresh silent install does not launch the app immediately; the startup entry runs it at the next sign-in. A silent update of an app that was already running restarts it immediately.
 
 The installer requests administrator rights (UAC) because it writes to `C:\Program Files` and the machine-wide startup registry key. It is not code-signed, so Windows SmartScreen may show a warning for a new release; choose **More info > Run anyway** if you trust the download.
 
-If URL Monitor is already running, setup asks you to close it first (use **Exit** from the tray menu) and then run setup again.
+**Upgrading from v1.0.0 or v1.0.1:** just run the newer setup. You no longer need to exit the tray app first — any running copy is stopped, replaced and restarted automatically. Your `%APPDATA%\UrlMonitor\settings.txt` is kept. Settings written by v1.0.0 (URL only) are converted to the new format and switched to Reachable mode on first launch.
 
-**Upgrading from v1.0.0:** exit the old tray app, then run the v1.0.1 installer. Your `%APPDATA%\UrlMonitor\settings.txt` is kept and converted to the new format on first launch.
-
-**Uninstall:** use **Settings > Apps > Installed apps > URL Monitor > Uninstall** (or the Start Menu uninstall shortcut). This removes the program folder, shortcuts and the startup entry. Your settings and logs in `%APPDATA%\UrlMonitor` — and any custom log file location — are left in place; delete them manually if you want a clean removal.
+**Uninstall:** use **Settings > Apps > Installed apps > URL Monitor > Uninstall** (or the Start Menu uninstall shortcut). This closes a running copy and removes the program folder, shortcuts and the startup entry. Your settings and logs in `%APPDATA%\UrlMonitor` — and any custom log file location — are left in place; delete them manually if you want a clean removal.
 
 `dist\UrlMonitor.exe` can also be run directly without installing; it uses the same settings location and single-instance mutex as the installed copy.
+
+## winget
+
+A manifest for **`Kevwag.URLMonitor`** has been submitted to the Windows Package Manager Community Repository (`microsoft/winget-pkgs`). Once it is accepted, you can install and upgrade with:
+
+```powershell
+winget install --id Kevwag.URLMonitor --exact
+winget upgrade --id Kevwag.URLMonitor --exact
+```
+
+The installer is designed for unattended upgrades: if URL Monitor is running when winget (or a tool such as UniGetUI) starts the update, setup closes it, installs the new files and launches the new version again automatically.
+
+Future GitHub Releases are submitted to winget automatically by `.github/workflows/winget-release.yml`. The workflow runs when a release is published, downloads `URLMonitor-Setup-<version>.exe`, and calls `wingetcreate update Kevwag.URLMonitor --version <version> --urls <installer-url> --submit`. It needs a repository secret named **`WINGET_TOKEN`** containing a classic GitHub personal access token with `public_repo` scope (able to fork and open pull requests in `microsoft/winget-pkgs`). Add it under **Settings > Secrets and variables > Actions > New repository secret**. Until the initial manifest is merged the workflow skips automatically; after that, a missing secret causes the workflow to fail with a clear message. As with any winget package, an update becomes available to users once the manifest PR is reviewed and merged, after which `winget upgrade` picks it up.
 
 ## Use
 
@@ -67,13 +82,13 @@ On Windows 11, new tray icons often start in the hidden overflow area. Click the
 Each time logging starts (or its settings are saved), a session header is appended to the file. Log entries are also appended; existing entries are never overwritten.
 
 ```text
-2026-12-25 14:58:23 ===== URL Monitor v1.0.1 | Full: http://127.0.0.1:18080/status | Logging: Change State =====
+2026-12-25 14:58:23 ===== URL Monitor v1.0.2 | Full: http://127.0.0.1:18080/status | Logging: Change State =====
 2026-12-25 14:58:38 [State change] Online -> Offline (HTTP 404) | http://127.0.0.1:18080/status | Full
 2026-12-25 14:58:53 [State change] Offline -> Online (HTTP 200) | http://127.0.0.1:18080/status | Full
 ```
 
 ```text
-2026-12-25 14:56:41 ===== URL Monitor v1.0.1 | Full: https://www.google.com/ | Logging: Verbose =====
+2026-12-25 14:56:41 ===== URL Monitor v1.0.2 | Full: https://www.google.com/ | Logging: Verbose =====
 2026-12-25 14:56:42 [Check] Online (HTTP 200, 756 ms) | https://www.google.com/ | Full
 ```
 
@@ -85,7 +100,7 @@ Shows four separate quoted lines:
 
 ```text
 "URL Monitor"
-"v1.0.1"
+"v1.0.2"
 "By Kevwag"
 "https://kevwag.github.io"
 ```
@@ -110,7 +125,7 @@ No SDK, IDE or NuGet packages are needed: the build uses the C# compiler that sh
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\build.ps1            # -> dist\UrlMonitor.exe
 powershell -ExecutionPolicy Bypass -File .\test.ps1             # runs the automated tests
-powershell -ExecutionPolicy Bypass -File .\build-installer.ps1  # builds the app and -> dist\URLMonitor-Setup-1.0.1.exe
+powershell -ExecutionPolicy Bypass -File .\build-installer.ps1  # builds the app and -> dist\URLMonitor-Setup-1.0.2.exe
 ```
 
 - `build.ps1` compiles `src\*.cs` with `csc.exe` into `dist\UrlMonitor.exe`, embedding `Assets\app.ico`.
@@ -118,14 +133,14 @@ powershell -ExecutionPolicy Bypass -File .\build-installer.ps1  # builds the app
 - `build-installer.ps1` reads the version from `src\AppInfo.cs`, builds the app (skip with `-SkipAppBuild` if it is already current), and compiles `installer\UrlMonitor.iss`. It prints the installer's SHA-256 when finished.
 - `tools\Generate-AppIcon.ps1` re-creates `Assets\app.ico` if the icon needs changing.
 
-The installer, settings panel, tray menu and logging were also verified interactively on Windows 11. The full installer/uninstaller flow (files, Start Menu shortcuts, startup entry, Apps list entry and uninstall cleanup) was exercised with a non-elevated test build; the production build differs only in requiring UAC and installing under `C:\Program Files`.
+The installer, settings panel, tray menu and logging were also verified interactively on Windows 11. The full installer/uninstaller flow (files, Start Menu shortcuts, startup entry, Apps list entry and uninstall cleanup) was exercised with a non-elevated test build; the production build differs only in requiring UAC and installing under `C:\Program Files`. The unattended-update path was tested the same way: a silent setup run while the installed app was running stopped the old process, replaced the files and automatically started the new process; a silent uninstall while it was running stopped it without restarting.
 
 ## Project layout
 
 | Path | Purpose |
 | --- | --- |
 | `dist\UrlMonitor.exe` | Built application. |
-| `dist\URLMonitor-Setup-1.0.1.exe` | Inno Setup installer (installs to `C:\Program Files\URL Monitor`, adds startup entry). |
+| `dist\URLMonitor-Setup-1.0.2.exe` | Inno Setup installer (installs to `C:\Program Files\URL Monitor`, adds startup entry, closes/restarts a running instance during updates). |
 | `src\Program.cs` | Entry point and single-instance mutex. |
 | `src\AppInfo.cs` | Product name, version, author and website constants. |
 | `src\UrlMonitorContext.cs` | Tray icon, menu, polling loop, blinking, settings application and lifecycle. |
@@ -139,8 +154,9 @@ The installer, settings panel, tray menu and logging were also verified interact
 | `src\UrlHelper.cs` | URL normalization (adds `https://` when no scheme is given). |
 | `src\NativeMethods.cs` | `DestroyIcon` P/Invoke used when creating icons from bitmaps. |
 | `src\IndicatorState.cs` | Checking / Online / Offline / NoInternet enum. |
-| `src\Properties\AssemblyInfo.cs` | Assembly metadata (version 1.0.1.0). |
-| `installer\UrlMonitor.iss` | Inno Setup script (install location, shortcuts, startup entry, uninstaller). |
+| `src\Properties\AssemblyInfo.cs` | Assembly metadata (version 1.0.2.0). |
+| `installer\UrlMonitor.iss` | Inno Setup script (install location, shortcuts, startup entry, uninstaller, stop/restart running instance for unattended updates). |
+| `.github\workflows\winget-release.yml` | On each published release, submits an updated winget manifest via `wingetcreate` (requires the `WINGET_TOKEN` secret once the package is listed). |
 | `Assets\app.ico` | Application icon, generated by `tools\Generate-AppIcon.ps1`. |
 | `tests\UrlCheckerTests.cs`, `test.ps1` | Automated tests. |
 | `build.ps1`, `build-installer.ps1` | Application and installer build scripts. |

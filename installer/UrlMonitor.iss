@@ -3,14 +3,13 @@
 ; The result is dist\URLMonitor-Setup-<version>.exe.
 
 #ifndef MyAppVersion
-  #define MyAppVersion "1.0.1"
+  #define MyAppVersion "1.0.2"
 #endif
 
 #define MyAppName "URL Monitor"
 #define MyAppPublisher "Kevwag"
 #define MyAppURL "https://kevwag.github.io"
 #define MyAppExeName "UrlMonitor.exe"
-#define MyAppMutex "UrlMonitorTrayApp-7c3d5e1a-2b4f-4e6d-9a8c-1f2e3d4c5b6a"
 
 [Setup]
 ; A stable AppId lets future installers upgrade the same installation.
@@ -41,8 +40,9 @@ UninstallDisplayName={#MyAppName}
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
-AppMutex={#MyAppMutex}
-CloseApplications=yes
+; A running instance is closed by [Code] instead of AppMutex/Restart Manager, so
+; silent updates (winget, UniGetUI, etc.) never stop to ask the user to close it.
+CloseApplications=no
 RestartApplications=no
 
 [Languages]
@@ -66,4 +66,76 @@ Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: de
 Root: HKA; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "{#MyAppName}"; ValueData: """{app}\{#MyAppExeName}"""; Flags: uninsdeletevalue
 
 [Run]
-Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
+; If URL Monitor was running before setup, always start the new copy again after
+; installing (including silent/unattended updates) so monitoring and logging resume.
+Filename: "{app}\{#MyAppExeName}"; Flags: nowait; Check: ShouldRestartApp
+; On a fresh interactive install, offer to launch the app on the Finish page.
+Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent; Check: ShouldOfferLaunch
+
+[Code]
+var
+  WasRunningBeforeInstall: Boolean;
+
+{ Stops every UrlMonitor.exe process with taskkill. Returns True if at least one
+  instance was found and terminated. taskkill exits with 0 when it terminated a
+  process and 128 when no matching process exists. }
+function StopRunningApp(): Boolean;
+var
+  ResultCode: Integer;
+  Attempt: Integer;
+  KilledAny: Boolean;
+begin
+  KilledAny := False;
+  for Attempt := 1 to 10 do
+  begin
+    if not Exec(
+      ExpandConstant('{sys}\taskkill.exe'),
+      '/IM UrlMonitor.exe /F',
+      '',
+      SW_HIDE,
+      ewWaitUntilTerminated,
+      ResultCode) then
+      Break;
+
+    if ResultCode = 0 then
+    begin
+      KilledAny := True;
+      Sleep(300);
+    end
+    else if ResultCode = 128 then
+      Break
+    else
+      Sleep(300);
+  end;
+
+  Result := KilledAny;
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep = ssInstall then
+  begin
+    { Close a running copy right before the new files are written. This lets upgrades
+      run unattended; the [Run] section restarts the app afterwards if it was running. }
+    WasRunningBeforeInstall := StopRunningApp();
+  end;
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+begin
+  if CurUninstallStep = usUninstall then
+  begin
+    { Do not let a running tray app block uninstallation; never restart it here. }
+    StopRunningApp();
+  end;
+end;
+
+function ShouldRestartApp(): Boolean;
+begin
+  Result := WasRunningBeforeInstall;
+end;
+
+function ShouldOfferLaunch(): Boolean;
+begin
+  Result := not WasRunningBeforeInstall;
+end;

@@ -1,0 +1,92 @@
+name: Update winget manifest
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: winget-release
+  cancel-in-progress: false
+
+jobs:
+  winget:
+    name: Submit winget update for ${{ github.event.release.tag_name }}
+    runs-on: windows-latest
+    steps:
+      - name: Check whether Kevwag.URLMonitor is already in winget-pkgs
+        id: published
+        shell: pwsh
+        run: |
+          $uri = 'https://api.github.com/repos/microsoft/winget-pkgs/contents/manifests/k/Kevwag/URLMonitor'
+          try {
+            Invoke-WebRequest -Uri $uri -Headers @{ 'User-Agent' = 'url-monitor-release' } -UseBasicParsing -ErrorAction Stop | Out-Null
+            Write-Host 'Kevwag.URLMonitor exists in winget-pkgs; an update will be submitted.'
+            'exists=true' >> $env:GITHUB_OUTPUT
+          }
+          catch {
+            if ($_.Exception.Response.StatusCode.value__ -eq 404) {
+              Write-Host 'Kevwag.URLMonitor is not in winget-pkgs yet (initial manifest not merged). Skipping the automatic update.'
+              'exists=false' >> $env:GITHUB_OUTPUT
+            }
+            else {
+              throw
+            }
+          }
+
+      - name: Check WINGET_TOKEN secret
+        if: steps.published.outputs.exists == 'true'
+        shell: pwsh
+        env:
+          WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:WINGET_TOKEN)) {
+            Write-Error 'The repository secret WINGET_TOKEN is not set. Add a classic GitHub PAT with public_repo scope under Settings > Secrets and variables > Actions > New repository secret.'
+            exit 1
+          }
+
+      - name: Submit winget manifest update
+        if: steps.published.outputs.exists == 'true'
+        shell: pwsh
+        env:
+          WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          if ($env:RELEASE_TAG -notmatch '^v(?<version>\d+\.\d+\.\d+)$') {
+            Write-Error "Release tag '$env:RELEASE_TAG' is not in vX.Y.Z form."
+            exit 1
+          }
+
+          $version = $Matches.version
+          $url = "https://github.com/${{ github.repository }}/releases/download/$env:RELEASE_TAG/URLMonitor-Setup-$version.exe"
+          $wingetCreate = Join-Path $env:RUNNER_TEMP 'wingetcreate.exe'
+          $installerCheck = Join-Path $env:RUNNER_TEMP "URLMonitor-Setup-$version.exe"
+
+          # Allow time for the installer asset to finish uploading if the release was
+          # published a moment ago.
+          $available = $false
+          for ($attempt = 1; $attempt -le 12; $attempt++) {
+            try {
+              Invoke-WebRequest -Uri $url -OutFile $installerCheck -UseBasicParsing -ErrorAction Stop
+              $available = $true
+              break
+            }
+            catch {
+              Write-Host "Installer asset is not available yet (attempt $attempt of 12): $($_.Exception.Message)"
+              Start-Sleep -Seconds 10
+            }
+          }
+          if (-not $available) {
+            Write-Error "Installer asset was not found at $url"
+            exit 1
+          }
+
+          Write-Host "Updating Kevwag.URLMonitor to $version from $url"
+          Invoke-WebRequest -Uri 'https://aka.ms/wingetcreate/latest' -OutFile $wingetCreate -UseBasicParsing
+          & $wingetCreate update Kevwag.URLMonitor --version $version --urls $url --submit --token $env:WINGET_TOKEN
+          if ($LASTEXITCODE -ne 0) {
+            Write-Error "wingetcreate failed with exit code $LASTEXITCODE"
+            exit $LASTEXITCODE
+          }
