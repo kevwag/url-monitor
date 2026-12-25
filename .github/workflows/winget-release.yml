@@ -3,6 +3,12 @@ name: Update winget manifest
 on:
   release:
     types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to submit to winget (for example v1.0.4)'
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -13,21 +19,29 @@ concurrency:
 
 jobs:
   winget:
-    name: Submit winget update for ${{ github.event.release.tag_name }}
+    name: Submit winget update for ${{ github.event.release.tag_name || inputs.tag }}
     runs-on: windows-latest
     steps:
       - name: Check whether Kevwag.URLMonitor is already in winget-pkgs
         id: published
         shell: pwsh
         run: |
-          $uri = 'https://api.github.com/repos/microsoft/winget-pkgs/contents/manifests/k/Kevwag/URLMonitor'
+          # Check the initial (1.0.3) manifest through raw.githubusercontent.com rather
+          # than the GitHub API: hosted runners share IPs and unauthenticated API calls
+          # can fail with rate-limit errors. Once the initial PR is merged this file
+          # stays in the repository, so the check keeps working for all later versions.
+          $uri = 'https://raw.githubusercontent.com/microsoft/winget-pkgs/master/manifests/k/Kevwag/URLMonitor/1.0.3/Kevwag.URLMonitor.yaml'
           try {
             Invoke-WebRequest -Uri $uri -Headers @{ 'User-Agent' = 'url-monitor-release' } -UseBasicParsing -ErrorAction Stop | Out-Null
             Write-Host 'Kevwag.URLMonitor exists in winget-pkgs; an update will be submitted.'
             'exists=true' >> $env:GITHUB_OUTPUT
           }
           catch {
-            if ($_.Exception.Response.StatusCode.value__ -eq 404) {
+            $status = $null
+            if ($_.Exception.Response) {
+              $status = [int]$_.Exception.Response.StatusCode
+            }
+            if ($status -eq 404) {
               Write-Host 'Kevwag.URLMonitor is not in winget-pkgs yet (initial manifest not merged). Skipping the automatic update.'
               'exists=false' >> $env:GITHUB_OUTPUT
             }
@@ -52,7 +66,7 @@ jobs:
         shell: pwsh
         env:
           WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
         run: |
           if ($env:RELEASE_TAG -notmatch '^v(?<version>\d+\.\d+\.\d+)$') {
             Write-Error "Release tag '$env:RELEASE_TAG' is not in vX.Y.Z form."
