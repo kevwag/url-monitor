@@ -23,9 +23,10 @@ namespace UrlMonitor
             switch (state)
             {
                 case IndicatorState.Online:
-                    fill = Color.FromArgb(34, 197, 94);       // green
-                    highlight = Color.FromArgb(74, 222, 128);
-                    edge = Color.FromArgb(21, 128, 61);
+                    // Deeper, richer green than the pale v1.0.0 icon.
+                    fill = Color.FromArgb(22, 163, 74);       // #16A34A
+                    highlight = Color.FromArgb(34, 197, 94);  // #22C55E
+                    edge = Color.FromArgb(20, 83, 45);        // #14532D
                     break;
                 case IndicatorState.Offline:
                     fill = Color.FromArgb(245, 158, 11);      // amber
@@ -75,7 +76,7 @@ namespace UrlMonitor
                         using (LinearGradientBrush glowBrush = new LinearGradientBrush(
                             new PointF(0f, 3.5f),
                             new PointF(0f, 14.5f),
-                            Color.FromArgb((int)(alpha * 0.32f), 255, 255, 255),
+                            Color.FromArgb((int)(alpha * 0.22f), 255, 255, 255),
                             Color.FromArgb(0, 255, 255, 255)))
                         {
                             graphics.FillPath(glowBrush, glowPath);

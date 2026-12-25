@@ -28,8 +28,8 @@ foreach ($size in $sizes) {
         $fillBrush = New-Object System.Drawing.Drawing2D.LinearGradientBrush(
             (New-Object System.Drawing.PointF(0.0, (2.0 * $k))),
             (New-Object System.Drawing.PointF(0.0, (30.0 * $k))),
-            [System.Drawing.Color]::FromArgb(74, 222, 128),
-            [System.Drawing.Color]::FromArgb(34, 197, 94))
+            [System.Drawing.Color]::FromArgb(34, 197, 94),
+            [System.Drawing.Color]::FromArgb(22, 163, 74))
         $graphics.FillPath($fillBrush, $path)
 
         $saved = $graphics.Save()
@@ -39,12 +39,12 @@ foreach ($size in $sizes) {
         $glowBrush = New-Object System.Drawing.Drawing2D.LinearGradientBrush(
             (New-Object System.Drawing.PointF(0.0, (3.5 * $k))),
             (New-Object System.Drawing.PointF(0.0, (14.5 * $k))),
-            [System.Drawing.Color]::FromArgb(82, 255, 255, 255),
+            [System.Drawing.Color]::FromArgb(56, 255, 255, 255),
             [System.Drawing.Color]::FromArgb(0, 255, 255, 255))
         $graphics.FillPath($glowBrush, $glowPath)
         $graphics.Restore($saved)
 
-        $edgePen = New-Object System.Drawing.Pen([System.Drawing.Color]::FromArgb(21, 128, 61), ([Math]::Max(1.0, 2.0 * $k)))
+        $edgePen = New-Object System.Drawing.Pen([System.Drawing.Color]::FromArgb(20, 83, 45), ([Math]::Max(1.0, 2.0 * $k)))
         $graphics.DrawPath($edgePen, $path)
 
         $checkPen = New-Object System.Drawing.Pen([System.Drawing.Color]::White, ([Math]::Max(1.2, 3.9 * $k)))

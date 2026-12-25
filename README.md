@@ -1,77 +1,155 @@
 # URL Monitor
 
-A small Windows system-tray application that watches one URL and shows its status at a glance.
+A small Windows system-tray application that watches one URL (or IP address) and shows its status at a glance. Current version: **v1.0.1**.
 
 | Tray icon | Status | What it means |
 | --- | --- | --- |
-| Green disc with a check mark | **Online** | The URL answered with an HTTP response. Any HTTP status counts, including 403, 404 or 500, because the server is reachable. |
-| Amber disc with an exclamation mark | **Offline** | The URL gave no HTTP response at all (timeout, refused connection, DNS or TLS failure), but internet connectivity probes succeeded. |
-| Blinking red disc with a cross | **No internet connection** | The URL gave no response, and Windows reports no usable network interface or both independent connectivity probes failed. The icon alternates between bright and dim red every 500 ms. |
-| Grey disc with three dots | **Checking...** | Transient state on startup or immediately after changing the URL. Periodic re-checks keep showing the previous status until the new result arrives. |
+| Green disc with a check mark | **Online** | **Full:** the URL answered with HTTP 200–399.<br>**Reachable:** the host/IP answered a ping, or the URL answered with any HTTP status. |
+| Amber disc with an exclamation mark | **Offline** | **Full:** the URL answered with HTTP 400–599, or gave no response at all while internet connectivity probes succeeded.<br>**Reachable:** neither ping nor any HTTP response succeeded, while internet connectivity probes succeeded. |
+| Blinking red disc with a cross | **No internet connection** | No response arrived, and Windows reports no usable network interface or both connectivity probes failed. The icon alternates between bright and dim red every 500 ms. |
+| Grey disc with three dots | **Checking...** | Transient state on startup or immediately after changing the target. Periodic re-checks keep showing the previous status until the new result arrives. |
 
-"Online" here means **reachable**, not "returns 200 OK". For example, `http://firelive.org/` answers `404 Not Found` from nginx even though the site is up and pingable, so it is shown as Online (green).
+### Full vs. Reachable
 
-## Run
+- **Full** checks the complete URL. It adds `https://` when no scheme is given, follows redirects, and requires a healthy HTTP response (200–399). A 404 or 500 counts as **Offline**.
+- **Reachable** checks whether the target can be reached at all. It pings the host/IP and requests the URL at the same time; a ping reply or **any** HTTP response (even 403, 404 or 500) counts as **Online**.
 
-The prebuilt executable is `dist\UrlMonitor.exe`. It needs Windows 10/11 with the built-in .NET Framework 4.8; there is nothing to install and no admin rights are required.
+For example, `http://firelive.org/` answers `404 Not Found` from nginx even though the host is up and pingable: it is **Offline** in Full mode but **Online** in Reachable mode. Settings saved by v1.0.0 are migrated to Reachable automatically, so an existing target stays green after upgrading.
 
-- On first launch it asks for the URL to monitor (pre-filled with `https://www.google.com/`). If you cancel that prompt, the default URL is kept and remembered.
-- **Right-click** the tray icon for the two menu options:
-  - **Set URL...** opens a small dialog. A missing scheme is assumed to be `https://`; only `http://` and `https://` addresses are accepted.
-  - **Exit** removes the icon and quits.
-- **Left-click** the icon to show a balloon with the URL and the time of the last check.
-- Hover over the icon to see the status and URL in a tooltip.
+## Install
+
+Run **`dist\URLMonitor-Setup-1.0.1.exe`** (about 2.1 MB) and follow the wizard. The installer:
+
+- Installs URL Monitor into its own folder: `C:\Program Files\URL Monitor`
+- Adds **URL Monitor** to the Start Menu (and optionally the desktop)
+- Sets URL Monitor to run automatically when you sign in
+- Registers the app in **Settings > Apps > Installed apps** with an uninstaller
+- Offers to launch URL Monitor when setup finishes
+
+The installer requests administrator rights (UAC) because it writes to `C:\Program Files` and the machine-wide startup registry key. It is not code-signed, so Windows SmartScreen may show a warning for a new release; choose **More info > Run anyway** if you trust the download.
+
+If URL Monitor is already running, setup asks you to close it first (use **Exit** from the tray menu) and then run setup again.
+
+**Upgrading from v1.0.0:** exit the old tray app, then run the v1.0.1 installer. Your `%APPDATA%\UrlMonitor\settings.txt` is kept and converted to the new format on first launch.
+
+**Uninstall:** use **Settings > Apps > Installed apps > URL Monitor > Uninstall** (or the Start Menu uninstall shortcut). This removes the program folder, shortcuts and the startup entry. Your settings and logs in `%APPDATA%\UrlMonitor` — and any custom log file location — are left in place; delete them manually if you want a clean removal.
+
+`dist\UrlMonitor.exe` can also be run directly without installing; it uses the same settings location and single-instance mutex as the installed copy.
+
+## Use
+
+On first launch, the settings panel opens with default values. If you cancel it, the defaults (`www.google.com`, Full, logging off) are kept and remembered. The default settings live in `%APPDATA%\UrlMonitor\settings.txt`.
+
+- **Right-click** the tray icon for two options:
+  - **Settings...** opens the tabbed settings panel.
+  - **Exit** removes the icon, stops monitoring and quits.
+- **Left-click** the icon for a balloon with the target, monitoring type and the time of the last check.
+- Hover over the icon for the status and target in a tooltip.
 - Only one instance runs at a time.
 
-Settings are saved in `%APPDATA%\UrlMonitor\settings.txt`. Delete that file (or the whole `UrlMonitor` folder) to reset the app; delete `UrlMonitor.exe` to uninstall it.
+On Windows 11, new tray icons often start in the hidden overflow area. Click the `^` chevron near the clock and drag the icon onto the taskbar, or enable it under **Settings > Personalization > Taskbar > Other system tray icons**.
 
-> **Windows 11 note:** New tray icons are often placed in the hidden overflow area first. Click the `^` chevron near the clock to find the icon, then drag it onto the taskbar (or enable it under **Settings > Personalization > Taskbar > Other system tray icons**). Windows remembers that choice.
+### Settings panel
+
+**Monitor tab**
+
+- **URL or IP address** — default text is `www.google.com`. Accepts host names, full `http://`/`https://` URLs, IPv4 addresses and IPv6 addresses. A missing scheme is assumed to be `https://`.
+- **Monitoring type** — **Full** (full URL must return HTTP 200–399) or **Reachable** (ping reply or any HTTP response from the host/URL).
+
+**Logging tab**
+
+- An on/off **Enable logging** toggle (off by default).
+- **Log file location** text box with a **Browse...** button that opens a save-file browser. The default is `%APPDATA%\UrlMonitor\url-monitor.log`; missing folders are created automatically when logging is enabled.
+- A **Change State / Verbose** toggle:
+  - **Change State** (default) records only transitions, such as `Online -> Offline`, `Offline -> No internet connection`, or recovery back to `Online`. The first result after startup (or after changing the target) becomes the baseline and is not written as a change. If logging is switched on while a status is already known, that status becomes the baseline.
+  - **Verbose** records every completed check with its status, detail and duration.
+
+Each time logging starts (or its settings are saved), a session header is appended to the file. Log entries are also appended; existing entries are never overwritten.
+
+```text
+2026-12-25 14:58:23 ===== URL Monitor v1.0.1 | Full: http://127.0.0.1:18080/status | Logging: Change State =====
+2026-12-25 14:58:38 [State change] Online -> Offline (HTTP 404) | http://127.0.0.1:18080/status | Full
+2026-12-25 14:58:53 [State change] Offline -> Online (HTTP 200) | http://127.0.0.1:18080/status | Full
+```
+
+```text
+2026-12-25 14:56:41 ===== URL Monitor v1.0.1 | Full: https://www.google.com/ | Logging: Verbose =====
+2026-12-25 14:56:42 [Check] Online (HTTP 200, 756 ms) | https://www.google.com/ | Full
+```
+
+If the log file cannot be opened or written, URL Monitor shows a tray balloon and stops logging rather than interrupting monitoring. Open Settings and click OK to try again.
+
+**About tab**
+
+Shows four separate quoted lines:
+
+```text
+"URL Monitor"
+"v1.0.1"
+"By Kevwag"
+"https://kevwag.github.io"
+```
 
 ## How the status is decided
 
-- Checks run on startup, immediately after changing the URL, and then every 15 seconds after the previous check finishes.
+- Checks run on startup, immediately after changing the target or monitoring type, and then every 15 seconds after the previous check finishes.
 - A check sends an HTTP `GET` request, reads only the response headers (the page body is not downloaded), follows up to 10 redirects, and times out after 10 seconds.
-- **Any HTTP response** means **Online**.
-- If no response arrives, the app checks whether a network interface is available and probes two independent endpoints concurrently (5 second timeout each):
+- **Full mode:** HTTP 200–399 is Online; any other HTTP response is Offline immediately (the server answered, so internet connectivity exists).
+- **Reachable mode:** a ping (5 second timeout) and an HTTP request run together. A ping reply or any HTTP response is Online. For bare IP addresses the HTTP request targets `https://<ip>/`; for a full URL its own address is used.
+- When neither succeeds, the app checks whether a network interface is available and probes two independent endpoints concurrently (5 second timeout each):
   - `http://www.msftconnecttest.com/connecttest.txt`
   - `https://www.cloudflare.com/cdn-cgi/trace`
-- If the interface is unavailable or both probes fail, the status is **No internet connection** (blinking red). If at least one probe gets an HTTP response, internet works and the problem is the URL itself, so the status is **Offline** (amber).
+- If the interface is unavailable or both probes fail, the status is **No internet connection** (blinking red). If at least one probe gets any HTTP response, internet works and the problem is the target itself, so the status is **Offline** (amber).
 
 The EXE has an embedded icon and draws the tray icons in code, so there are no runtime dependencies beyond .NET Framework 4.8. It uses the system proxy settings and enables TLS 1.0/1.1/1.2 (TLS 1.2 is used whenever the server supports it).
 
 ## Build and test
 
-No SDK, IDE or NuGet packages are needed: the build uses the C# compiler that ships with .NET Framework 4.x.
+No SDK, IDE or NuGet packages are needed: the build uses the C# compiler that ships with .NET Framework 4.x. Building the installer additionally uses Inno Setup 6; `build-installer.ps1` downloads the pinned official Inno Setup 6.7.4 release into `tools\InnoSetup` (ignored by git) if `ISCC.exe` is not already installed.
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\build.ps1   # -> dist\UrlMonitor.exe
-powershell -ExecutionPolicy Bypass -File .\test.ps1    # runs the dependency-free tests
+powershell -ExecutionPolicy Bypass -File .\build.ps1            # -> dist\UrlMonitor.exe
+powershell -ExecutionPolicy Bypass -File .\test.ps1             # runs the automated tests
+powershell -ExecutionPolicy Bypass -File .\build-installer.ps1  # builds the app and -> dist\URLMonitor-Setup-1.0.1.exe
 ```
 
-`test.ps1` compiles `tests\UrlCheckerTests.cs` together with the non-UI source files and runs it. The tests start a loopback HTTP server and cover URL normalization, icon colours, and the Online / Offline / No internet / Cancelled classification, including timeouts, 404/500 responses and simulated loss of connectivity. The blink timer and tray UI were verified interactively on Windows 11.
+- `build.ps1` compiles `src\*.cs` with `csc.exe` into `dist\UrlMonitor.exe`, embedding `Assets\app.ico`.
+- `test.ps1` compiles `tests\UrlCheckerTests.cs` with the non-UI source files and runs it. The tests start a loopback HTTP server and cover URL/target parsing, settings and v1.0.0 migration, Change State vs. Verbose logging, icon colours, Full/Reachable behaviour, timeouts and simulated loss of connectivity.
+- `build-installer.ps1` reads the version from `src\AppInfo.cs`, builds the app (skip with `-SkipAppBuild` if it is already current), and compiles `installer\UrlMonitor.iss`. It prints the installer's SHA-256 when finished.
+- `tools\Generate-AppIcon.ps1` re-creates `Assets\app.ico` if the icon needs changing.
+
+The installer, settings panel, tray menu and logging were also verified interactively on Windows 11. The full installer/uninstaller flow (files, Start Menu shortcuts, startup entry, Apps list entry and uninstall cleanup) was exercised with a non-elevated test build; the production build differs only in requiring UAC and installing under `C:\Program Files`.
 
 ## Project layout
 
 | Path | Purpose |
 | --- | --- |
-| `dist\UrlMonitor.exe` | Built application (about 50 KB). |
+| `dist\UrlMonitor.exe` | Built application. |
+| `dist\URLMonitor-Setup-1.0.1.exe` | Inno Setup installer (installs to `C:\Program Files\URL Monitor`, adds startup entry). |
 | `src\Program.cs` | Entry point and single-instance mutex. |
-| `src\UrlMonitorContext.cs` | Tray icon, menu, polling, blinking, settings and lifecycle. |
-| `src\UrlChecker.cs` | HTTP check, timeouts, connectivity probes and status classification. |
-| `src\IconFactory.cs` | Runtime drawing of the green, amber, red (bright/dim) and grey icons. |
-| `src\UrlDialog.cs` | "Set URL" dialog and validation. |
+| `src\AppInfo.cs` | Product name, version, author and website constants. |
+| `src\UrlMonitorContext.cs` | Tray icon, menu, polling loop, blinking, settings application and lifecycle. |
+| `src\SettingsForm.cs` | Three-tab settings panel (Monitor, Logging, About) with validation. |
+| `src\ToggleSwitch.cs` | Owner-drawn on/off switch used for the logging toggle. |
+| `src\UrlChecker.cs` | Full/Reachable checks, ping, timeouts, connectivity probes and status classification. |
+| `src\MonitorTarget.cs` | Target parsing for URLs, host names, IPv4 and IPv6 addresses. |
+| `src\AppSettings.cs` | Settings model, v2 settings file format and v1.0.0 migration. |
+| `src\FileLogger.cs` | Change State and Verbose logging, log file validation and write-error handling. |
+| `src\IconFactory.cs` | Runtime drawing of the green (deeper green), amber, red (bright/dim) and grey icons. |
 | `src\UrlHelper.cs` | URL normalization (adds `https://` when no scheme is given). |
 | `src\NativeMethods.cs` | `DestroyIcon` P/Invoke used when creating icons from bitmaps. |
 | `src\IndicatorState.cs` | Checking / Online / Offline / NoInternet enum. |
-| `src\Properties\AssemblyInfo.cs` | Assembly metadata. |
-| `Assets\app.ico` | Executable icon, generated by `tools\Generate-AppIcon.ps1`. |
-| `tools\Generate-AppIcon.ps1` | Re-creates `Assets\app.ico` if it is missing or needs changing. |
+| `src\Properties\AssemblyInfo.cs` | Assembly metadata (version 1.0.1.0). |
+| `installer\UrlMonitor.iss` | Inno Setup script (install location, shortcuts, startup entry, uninstaller). |
+| `Assets\app.ico` | Application icon, generated by `tools\Generate-AppIcon.ps1`. |
 | `tests\UrlCheckerTests.cs`, `test.ps1` | Automated tests. |
-| `build.ps1` | Compiles `src\*.cs` into `dist\UrlMonitor.exe` with `csc.exe`. |
+| `build.ps1`, `build-installer.ps1` | Application and installer build scripts. |
 
 ## Notes and limitations
 
-- Any HTTP response counts as Online by design. A URL that returns 404 or 500 is treated as reachable; if you need "only 200–399 is online" semantics, that would be a code change in `src\UrlChecker.cs`.
-- The offline vs. no-internet decision uses the two probe endpoints above. On a network that blocks both of them, a failing URL will be reported as "No internet connection" even if other sites work.
-- The app does not start automatically with Windows and has no installer; create a shortcut in your Startup folder if you want that.
+- **Full** treats any 4xx/5xx response as Offline; **Reachable** treats any HTTP response or ping reply as Online. Pick the mode that matches what you want to watch.
+- In Reachable mode the ping can succeed even when the web page or port is broken, because the host itself is reachable.
+- On networks that block both probe endpoints, a failing target is reported as **No internet connection** even if other sites work.
+- ICMP ping may be blocked by some hosts or firewalls; such targets may show Offline in Reachable mode unless they also answer HTTP. Full mode only uses HTTP.
 - Proxies that require interactive authentication are not handled.
+- The installer binaries are not code-signed.

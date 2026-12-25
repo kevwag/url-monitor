@@ -1,7 +1,5 @@
 using System;
 using System.Drawing;
-using System.IO;
-using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
@@ -9,13 +7,12 @@ using System.Windows.Forms;
 namespace UrlMonitor
 {
     /// <summary>
-    /// Owns the tray icon, its context menu, the status checks and the settings.
+    /// Owns the tray icon, its context menu, the monitoring loop, logging and settings.
     /// All members are used on the WinForms UI thread unless noted otherwise.
     /// </summary>
     internal sealed class UrlMonitorContext : ApplicationContext
     {
-        private const string AppTitle = "URL Monitor";
-        private const string DefaultUrl = "https://www.google.com/";
+        private const string AppTitle = AppInfo.ProductName;
         private const int MaxTooltipLength = 63;      // NotifyIcon.Text limit on .NET Framework
         private const int MaxBalloonLength = 250;
         private const int PollIntervalMs = 15000;
@@ -27,15 +24,17 @@ namespace UrlMonitor
         private readonly System.Windows.Forms.Timer _pollTimer;
         private readonly System.Windows.Forms.Timer _blinkTimer;
         private readonly UrlChecker _checker;
+        private readonly FileLogger _logger;
         private readonly Icon _onlineIcon;
         private readonly Icon _offlineIcon;
         private readonly Icon _redIcon;
         private readonly Icon _redDimIcon;
         private readonly Icon _checkingIcon;
-        private readonly string _settingsPath;
         private readonly bool _firstRun;
 
-        private string _url;
+        private AppSettings _settings;
+        private MonitorTarget _runtimeTarget;
+        private string _targetDisplay;
         private IndicatorState _state = IndicatorState.Checking;
         private bool _hasResult;
         private DateTime _lastChecked = DateTime.MinValue;
@@ -51,13 +50,31 @@ namespace UrlMonitor
             // back to the UI thread even though there is no visible main form.
             _ui = new WindowsFormsSynchronizationContext();
 
-            _settingsPath = BuildSettingsPath();
-            _url = LoadUrl();
-            _firstRun = _url == null;
+            bool migratedFromLegacy;
+            AppSettings loaded = SettingsStore.Load(out migratedFromLegacy);
+            _firstRun = loaded == null;
+
             if (_firstRun)
             {
-                _url = DefaultUrl;
+                _settings = AppSettings.CreateDefault(SettingsStore.GetDefaultLogFilePath());
             }
+            else
+            {
+                _settings = loaded;
+                if (migratedFromLegacy)
+                {
+                    try
+                    {
+                        SettingsStore.Save(_settings);
+                    }
+                    catch (Exception)
+                    {
+                        // The in-memory migration still works; the next launch will retry.
+                    }
+                }
+            }
+
+            _targetDisplay = _settings.Target;
 
             _onlineIcon = IconFactory.Create(IndicatorState.Online, false);
             _offlineIcon = IconFactory.Create(IndicatorState.Offline, false);
@@ -66,15 +83,17 @@ namespace UrlMonitor
             _checkingIcon = IconFactory.Create(IndicatorState.Checking, false);
 
             _checker = new UrlChecker();
+            _logger = new FileLogger();
+            _logger.WriteFailed += OnLoggerWriteFailed;
 
-            ToolStripMenuItem setUrlItem = new ToolStripMenuItem("Set URL...");
-            setUrlItem.Click += OnSetUrlClick;
+            ToolStripMenuItem settingsItem = new ToolStripMenuItem("Settings...");
+            settingsItem.Click += OnSettingsClick;
 
             ToolStripMenuItem exitItem = new ToolStripMenuItem("Exit");
             exitItem.Click += OnExitClick;
 
             _menu = new ContextMenuStrip();
-            _menu.Items.Add(setUrlItem);
+            _menu.Items.Add(settingsItem);
             _menu.Items.Add(new ToolStripSeparator());
             _menu.Items.Add(exitItem);
 
@@ -110,32 +129,6 @@ namespace UrlMonitor
             base.Dispose(disposing);
         }
 
-        private static string BuildSettingsPath()
-        {
-            string appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
-            if (string.IsNullOrEmpty(appData))
-            {
-                appData = AppDomain.CurrentDomain.BaseDirectory;
-            }
-
-            return Path.Combine(Path.Combine(appData, "UrlMonitor"), "settings.txt");
-        }
-
-        private static string StatusText(IndicatorState state)
-        {
-            switch (state)
-            {
-                case IndicatorState.Online:
-                    return "Online";
-                case IndicatorState.Offline:
-                    return "Offline";
-                case IndicatorState.NoInternet:
-                    return "No internet connection";
-                default:
-                    return "Checking...";
-            }
-        }
-
         private static string Truncate(string value, int maxLength)
         {
             if (string.IsNullOrEmpty(value) || value.Length <= maxLength)
@@ -165,65 +158,127 @@ namespace UrlMonitor
             }
             else
             {
-                StartCheck(true);
+                StartMonitoring();
             }
         }
 
         private void RunFirstStart()
         {
-            string chosen;
-            if (ShowUrlDialog(_url, out chosen))
+            AppSettings selected;
+            if (ShowSettingsDialog(_settings, out selected))
             {
-                _url = chosen;
+                _settings = selected;
             }
 
-            // The default is kept (and remembered) when the first prompt is cancelled.
-            SaveUrl(_url);
+            // If the first-run panel is cancelled, the defaults (www.google.com, Full,
+            // logging off) are kept and remembered.
+            PersistSettings(_settings);
+            StartMonitoring();
+        }
+
+        private void StartMonitoring()
+        {
+            MonitorTarget target;
+            string error;
+            if (!MonitorTarget.TryParse(_settings.Target, _settings.MonitorMode, out target, out error))
+            {
+                // Stored settings are validated on load, so this is only a safety net.
+                _settings = AppSettings.CreateDefault(SettingsStore.GetDefaultLogFilePath());
+                MonitorTarget.TryParse(_settings.Target, _settings.MonitorMode, out target, out error);
+            }
+
+            _runtimeTarget = target;
+            _targetDisplay = target.Display;
+            _logger.Configure(_settings, null, true);
             StartCheck(true);
         }
 
-        private bool ShowUrlDialog(string currentUrl, out string chosenUrl)
+        private bool ShowSettingsDialog(AppSettings current, out AppSettings chosen)
         {
-            using (UrlDialog dialog = new UrlDialog(currentUrl))
+            using (SettingsForm form = new SettingsForm(current))
             {
-                bool accepted = dialog.ShowDialog() == DialogResult.OK;
-                chosenUrl = accepted ? dialog.Url : null;
+                bool accepted = form.ShowDialog() == DialogResult.OK;
+                chosen = accepted ? form.ResultSettings : null;
                 return accepted;
             }
         }
 
-        private string LoadUrl()
+        private void OnSettingsClick(object sender, EventArgs e)
         {
-            try
+            if (_exiting)
             {
-                if (!File.Exists(_settingsPath))
+                return;
+            }
+
+            AppSettings selected;
+            if (!ShowSettingsDialog(_settings, out selected) || selected == null)
+            {
+                return;
+            }
+
+            ApplySettings(selected);
+        }
+
+        private void ApplySettings(AppSettings selected)
+        {
+            bool monitorChanged = !_settings.HasSameMonitorSettings(selected);
+            bool loggingChanged = !_settings.HasSameLoggingSettings(selected);
+
+            if (!monitorChanged && !loggingChanged)
+            {
+                return;
+            }
+
+            _settings = selected.Clone();
+            PersistSettings(_settings);
+
+            MonitorTarget parsedTarget = _runtimeTarget;
+            if (monitorChanged)
+            {
+                string error;
+                if (!MonitorTarget.TryParse(_settings.Target, _settings.MonitorMode, out parsedTarget, out error))
                 {
-                    return null;
+                    return;
                 }
 
-                string normalized;
-                return UrlHelper.TryNormalize(File.ReadAllText(_settingsPath), out normalized)
-                    ? normalized
-                    : null;
+                _runtimeTarget = parsedTarget;
+                _targetDisplay = parsedTarget.Display;
             }
-            catch (Exception)
+
+            bool loggerReconfigured = false;
+            if (loggingChanged || (monitorChanged && _settings.LoggingEnabled))
             {
-                return null;
+                IndicatorState? baseline = (!monitorChanged && _hasResult) ? (IndicatorState?)_state : null;
+                _logger.Configure(_settings, baseline, true);
+                loggerReconfigured = true;
+            }
+
+            if (monitorChanged)
+            {
+                if (!loggerReconfigured)
+                {
+                    _logger.ResetBaseline(null);
+                }
+
+                StartCheck(true);
+                ShowBalloon(
+                    "Now tracking",
+                    _targetDisplay + " (" + MonitorTarget.ModeText(_runtimeTarget.Mode) + ")",
+                    2500,
+                    ToolTipIcon.None);
+            }
+            else
+            {
+                // Only logging settings changed; no new monitor check is needed.
+                UpdateTooltip();
             }
         }
 
-        private bool SaveUrl(string url)
+        private void PersistSettings(AppSettings settings)
         {
             try
             {
-                string directory = Path.GetDirectoryName(_settingsPath);
-                if (!Directory.Exists(directory))
-                {
-                    Directory.CreateDirectory(directory);
-                }
-
-                File.WriteAllText(_settingsPath, url, new UTF8Encoding(false));
-                return true;
+                SettingsStore.Save(settings);
             }
             catch (Exception ex)
             {
@@ -232,32 +287,24 @@ namespace UrlMonitor
                     AppTitle,
                     MessageBoxButtons.OK,
                     MessageBoxIcon.Warning);
-                return false;
             }
         }
 
-        private void OnSetUrlClick(object sender, EventArgs e)
+        private void OnLoggerWriteFailed(object sender, string message)
         {
-            if (_exiting)
+            PostToUi(delegate
             {
-                return;
-            }
+                if (_exiting)
+                {
+                    return;
+                }
 
-            string chosen;
-            if (!ShowUrlDialog(_url, out chosen))
-            {
-                return;
-            }
-
-            bool changed = !string.Equals(chosen, _url, StringComparison.Ordinal);
-            _url = chosen;
-            SaveUrl(_url);
-            StartCheck(true);
-
-            if (changed)
-            {
-                _trayIcon.ShowBalloonTip(2500, AppTitle + " - Now tracking", Truncate(_url, MaxBalloonLength), ToolTipIcon.None);
-            }
+                ShowBalloon(
+                    "Logging stopped",
+                    message + "\nOpen Settings and click OK to try logging again.",
+                    6000,
+                    ToolTipIcon.Warning);
+            });
         }
 
         private void OnExitClick(object sender, EventArgs e)
@@ -305,12 +352,15 @@ namespace UrlMonitor
             _pollTimer.Stop();
             _blinkTimer.Stop();
 
+            _logger.WriteFailed -= OnLoggerWriteFailed;
+
             _trayIcon.Visible = false;
             _trayIcon.Dispose();
             _menu.Dispose();
             _pollTimer.Dispose();
             _blinkTimer.Dispose();
             _checker.Dispose();
+            _logger.Dispose();
 
             _onlineIcon.Dispose();
             _offlineIcon.Dispose();
@@ -329,7 +379,7 @@ namespace UrlMonitor
             StartCheck(false);
         }
 
-        private void StartCheck(bool urlChanged)
+        private void StartCheck(bool monitorChanged)
         {
             if (_exiting)
             {
@@ -342,10 +392,11 @@ namespace UrlMonitor
             CancellationTokenSource cts = new CancellationTokenSource();
             _checkCts = cts;
 
-            if (urlChanged)
+            if (monitorChanged)
             {
                 _hasResult = false;
                 _lastChecked = DateTime.MinValue;
+                _logger.ResetBaseline(null);
             }
 
             if (!_hasResult)
@@ -360,23 +411,23 @@ namespace UrlMonitor
             _pollTimer.Stop();
             _pollTimer.Start();
 
-            string url = _url;
-            Task<CheckOutcome> task = _checker.CheckAsync(url, cts.Token);
+            MonitorTarget target = _runtimeTarget;
+            Task<CheckResult> task = _checker.CheckAsync(target, cts.Token);
             task.ContinueWith(
-                delegate(Task<CheckOutcome> completed)
+                delegate(Task<CheckResult> completed)
                 {
                     if (completed.IsFaulted && completed.Exception != null)
                     {
                         // Accessing Exception marks it as observed; a failed check is treated as cancelled.
                     }
 
-                    CheckOutcome outcome = (completed.IsFaulted || completed.IsCanceled)
-                        ? CheckOutcome.Cancelled
+                    CheckResult result = (completed.IsFaulted || completed.IsCanceled)
+                        ? null
                         : completed.Result;
 
                     PostToUi(delegate
                     {
-                        CompleteCheck(generation, cts, outcome);
+                        CompleteCheck(generation, cts, result, target);
                     });
                 },
                 CancellationToken.None,
@@ -396,7 +447,11 @@ namespace UrlMonitor
             }
         }
 
-        private void CompleteCheck(int generation, CancellationTokenSource cts, CheckOutcome outcome)
+        private void CompleteCheck(
+            int generation,
+            CancellationTokenSource cts,
+            CheckResult result,
+            MonitorTarget target)
         {
             if (_exiting || generation != _generation)
             {
@@ -410,7 +465,7 @@ namespace UrlMonitor
             _pollTimer.Stop();
             _pollTimer.Start();
 
-            if (outcome == CheckOutcome.Cancelled)
+            if (result == null || result.Outcome == CheckOutcome.Cancelled)
             {
                 return;
             }
@@ -418,18 +473,9 @@ namespace UrlMonitor
             _lastChecked = DateTime.Now;
             _hasResult = true;
 
-            switch (outcome)
-            {
-                case CheckOutcome.Online:
-                    SetState(IndicatorState.Online);
-                    break;
-                case CheckOutcome.Offline:
-                    SetState(IndicatorState.Offline);
-                    break;
-                default:
-                    SetState(IndicatorState.NoInternet);
-                    break;
-            }
+            IndicatorState newState = FileLogger.StateFromOutcome(result.Outcome);
+            SetState(newState);
+            _logger.LogCheck(result, target);
         }
 
         private void SetState(IndicatorState state)
@@ -482,8 +528,8 @@ namespace UrlMonitor
 
         private string BuildTooltip()
         {
-            string headline = AppTitle + " - " + StatusText(_state);
-            return Truncate(headline + "\n" + (_url ?? string.Empty), MaxTooltipLength);
+            string headline = AppTitle + " - " + FileLogger.StateText(_state);
+            return Truncate(headline + "\n" + (_targetDisplay ?? string.Empty), MaxTooltipLength);
         }
 
         private void UpdateTooltip()
@@ -496,6 +542,20 @@ namespace UrlMonitor
             _trayIcon.Text = BuildTooltip();
         }
 
+        private void ShowBalloon(string title, string text, int timeout, ToolTipIcon icon)
+        {
+            if (_cleanedUp)
+            {
+                return;
+            }
+
+            _trayIcon.ShowBalloonTip(
+                timeout,
+                AppTitle + " - " + title,
+                Truncate(text, MaxBalloonLength),
+                icon);
+        }
+
         private void OnTrayMouseClick(object sender, MouseEventArgs e)
         {
             if (_exiting || e.Button != MouseButtons.Left)
@@ -503,14 +563,18 @@ namespace UrlMonitor
                 return;
             }
 
-            string title = AppTitle + " - " + StatusText(_state);
-            string body = _url;
+            string body = _targetDisplay;
+            if (_runtimeTarget != null)
+            {
+                body += "\nMode: " + MonitorTarget.ModeText(_runtimeTarget.Mode);
+            }
+
             if (_lastChecked != DateTime.MinValue)
             {
                 body += "\nLast checked: " + _lastChecked.ToString("HH:mm:ss");
             }
 
-            _trayIcon.ShowBalloonTip(3000, title, Truncate(body, MaxBalloonLength), ToolTipIcon.None);
+            ShowBalloon(FileLogger.StateText(_state), body, 3000, ToolTipIcon.None);
         }
     }
 }

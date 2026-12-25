@@ -22,7 +22,11 @@ $sources = @(
     (Join-Path $sourceDir 'UrlHelper.cs'),
     (Join-Path $sourceDir 'IconFactory.cs'),
     (Join-Path $sourceDir 'NativeMethods.cs'),
-    (Join-Path $sourceDir 'IndicatorState.cs')
+    (Join-Path $sourceDir 'IndicatorState.cs'),
+    (Join-Path $sourceDir 'AppInfo.cs'),
+    (Join-Path $sourceDir 'MonitorTarget.cs'),
+    (Join-Path $sourceDir 'AppSettings.cs'),
+    (Join-Path $sourceDir 'FileLogger.cs')
 )
 
 try {

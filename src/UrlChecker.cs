@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using System.Net;
 using System.Net.Http;
 using System.Net.NetworkInformation;
@@ -15,14 +16,51 @@ namespace UrlMonitor
         Cancelled
     }
 
+    internal sealed class CheckResult
+    {
+        public CheckResult(CheckOutcome outcome, string detail, TimeSpan elapsed)
+        {
+            Outcome = outcome;
+            Detail = detail;
+            Elapsed = elapsed;
+        }
+
+        public CheckOutcome Outcome { get; private set; }
+
+        /// <summary>Short human-readable reason, for example "HTTP 200" or "Ping reply".</summary>
+        public string Detail { get; private set; }
+
+        public TimeSpan Elapsed { get; private set; }
+    }
+
     /// <summary>
-    /// Checks whether a URL responds. Any HTTP response, including 4xx/5xx, counts as
-    /// Online because the host answered. When no response arrives at all, connectivity
-    /// probes decide whether the problem is the URL itself (Offline) or the whole
-    /// internet connection (NoInternet).
+    /// Checks a monitoring target in one of two modes:
+    ///   Full      - GET the URL and require an HTTP 2xx or 3xx response.
+    ///   Reachable - GET the URL and/or ping the host; any HTTP response or ping reply is Online.
+    /// If neither responds, connectivity probes decide between Offline and NoInternet.
     /// </summary>
     internal sealed class UrlChecker : IDisposable
     {
+        private enum AttemptKind
+        {
+            Online,
+            OfflineResponse,
+            NoResponse,
+            Cancelled
+        }
+
+        private sealed class AttemptResult
+        {
+            public AttemptResult(AttemptKind kind, string detail)
+            {
+                Kind = kind;
+                Detail = detail;
+            }
+
+            public AttemptKind Kind { get; private set; }
+            public string Detail { get; private set; }
+        }
+
         private static readonly string[] DefaultProbeUrls =
         {
             "http://www.msftconnecttest.com/connecttest.txt",
@@ -31,11 +69,14 @@ namespace UrlMonitor
 
         private static readonly TimeSpan DefaultRequestTimeout = TimeSpan.FromSeconds(10);
         private static readonly TimeSpan DefaultProbeTimeout = TimeSpan.FromSeconds(5);
+        private static readonly TimeSpan DefaultPingTimeout = TimeSpan.FromSeconds(5);
 
         private readonly HttpClient _client;
         private readonly string[] _probeUrls;
         private readonly TimeSpan _requestTimeout;
         private readonly TimeSpan _probeTimeout;
+        private readonly TimeSpan _pingTimeout;
+        private readonly Func<string, CancellationToken, Task<bool>> _pingHost;
         private bool _disposed;
 
         static UrlChecker()
@@ -53,11 +94,16 @@ namespace UrlMonitor
         }
 
         public UrlChecker()
-            : this(DefaultProbeUrls, DefaultRequestTimeout, DefaultProbeTimeout)
+            : this(DefaultProbeUrls, DefaultRequestTimeout, DefaultProbeTimeout, DefaultPingTimeout, null)
         {
         }
 
-        internal UrlChecker(string[] probeUrls, TimeSpan requestTimeout, TimeSpan probeTimeout)
+        internal UrlChecker(
+            string[] probeUrls,
+            TimeSpan requestTimeout,
+            TimeSpan probeTimeout,
+            TimeSpan pingTimeout,
+            Func<string, CancellationToken, Task<bool>> pingHost)
         {
             if (probeUrls == null)
             {
@@ -67,6 +113,8 @@ namespace UrlMonitor
             _probeUrls = (string[])probeUrls.Clone();
             _requestTimeout = requestTimeout;
             _probeTimeout = probeTimeout;
+            _pingTimeout = pingTimeout;
+            _pingHost = pingHost;
 
             HttpClientHandler handler = new HttpClientHandler();
             handler.AllowAutoRedirect = true;
@@ -86,16 +134,19 @@ namespace UrlMonitor
             _client.DefaultRequestHeaders.TryAddWithoutValidation("Cache-Control", "no-cache");
         }
 
-        public Task<CheckOutcome> CheckAsync(string url, CancellationToken cancellationToken)
+        public Task<CheckResult> CheckAsync(MonitorTarget target, CancellationToken cancellationToken)
         {
-            return CheckAsync(url, cancellationToken, IsNetworkInterfaceAvailable);
+            if (target == null)
+            {
+                throw new ArgumentNullException("target");
+            }
+
+            return CheckAsync(target, cancellationToken, IsNetworkInterfaceAvailable);
         }
 
-        /// <summary>
-        /// Test seam: connectivity probes and the network-interface check can be substituted.
-        /// </summary>
-        internal async Task<CheckOutcome> CheckAsync(
-            string url,
+        /// <summary>Test seam: the network-interface check and ping implementation can be substituted.</summary>
+        internal async Task<CheckResult> CheckAsync(
+            MonitorTarget target,
             CancellationToken cancellationToken,
             Func<bool> hasNetworkInterface)
         {
@@ -104,47 +155,55 @@ namespace UrlMonitor
                 throw new ObjectDisposedException("UrlChecker");
             }
 
-            if (cancellationToken.IsCancellationRequested)
-            {
-                return CheckOutcome.Cancelled;
-            }
-
-            try
-            {
-                using (CancellationTokenSource timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
-                using (HttpRequestMessage request = new HttpRequestMessage(HttpMethod.Get, url))
-                {
-                    timeoutCts.CancelAfter(_requestTimeout);
-
-                    using (HttpResponseMessage response = await _client
-                        .SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeoutCts.Token)
-                        .ConfigureAwait(false))
-                    {
-                        // Any HTTP response, even 4xx/5xx, proves the host is reachable and
-                        // online. Many sites answer at "/" with 404 (or block bots with 403),
-                        // which still means the server itself is up.
-                        return CheckOutcome.Online;
-                    }
-                }
-            }
-            catch (OperationCanceledException)
-            {
-                if (cancellationToken.IsCancellationRequested)
-                {
-                    return CheckOutcome.Cancelled;
-                }
-            }
-            catch (Exception)
-            {
-                if (cancellationToken.IsCancellationRequested)
-                {
-                    return CheckOutcome.Cancelled;
-                }
-            }
+            Stopwatch stopwatch = Stopwatch.StartNew();
 
             if (cancellationToken.IsCancellationRequested)
             {
-                return CheckOutcome.Cancelled;
+                return CreateCancelled(stopwatch);
+            }
+
+            string failureDetail;
+
+            if (target.Mode == MonitorMode.Full)
+            {
+                AttemptResult fullAttempt = await TryFullAsync(target.HttpUri, cancellationToken).ConfigureAwait(false);
+                if (fullAttempt.Kind == AttemptKind.Cancelled)
+                {
+                    return CreateCancelled(stopwatch);
+                }
+
+                if (fullAttempt.Kind == AttemptKind.Online)
+                {
+                    return new CheckResult(CheckOutcome.Online, fullAttempt.Detail, stopwatch.Elapsed);
+                }
+
+                if (fullAttempt.Kind == AttemptKind.OfflineResponse)
+                {
+                    // The server answered, so internet connectivity clearly exists.
+                    return new CheckResult(CheckOutcome.Offline, fullAttempt.Detail, stopwatch.Elapsed);
+                }
+
+                failureDetail = fullAttempt.Detail;
+            }
+            else
+            {
+                AttemptResult reachableAttempt = await TryReachableAsync(target, cancellationToken).ConfigureAwait(false);
+                if (reachableAttempt.Kind == AttemptKind.Cancelled)
+                {
+                    return CreateCancelled(stopwatch);
+                }
+
+                if (reachableAttempt.Kind == AttemptKind.Online)
+                {
+                    return new CheckResult(CheckOutcome.Online, reachableAttempt.Detail, stopwatch.Elapsed);
+                }
+
+                failureDetail = reachableAttempt.Detail;
+            }
+
+            if (cancellationToken.IsCancellationRequested)
+            {
+                return CreateCancelled(stopwatch);
             }
 
             bool internetAvailable = await HasInternetConnectivityAsync(cancellationToken, hasNetworkInterface)
@@ -152,10 +211,21 @@ namespace UrlMonitor
 
             if (cancellationToken.IsCancellationRequested)
             {
-                return CheckOutcome.Cancelled;
+                return CreateCancelled(stopwatch);
             }
 
-            return internetAvailable ? CheckOutcome.Offline : CheckOutcome.NoInternet;
+            if (internetAvailable)
+            {
+                return new CheckResult(
+                    CheckOutcome.Offline,
+                    failureDetail + "; internet probes succeeded",
+                    stopwatch.Elapsed);
+            }
+
+            return new CheckResult(
+                CheckOutcome.NoInternet,
+                failureDetail + "; internet probes failed",
+                stopwatch.Elapsed);
         }
 
         public void Dispose()
@@ -169,6 +239,11 @@ namespace UrlMonitor
             _client.Dispose();
         }
 
+        private static CheckResult CreateCancelled(Stopwatch stopwatch)
+        {
+            return new CheckResult(CheckOutcome.Cancelled, "Cancelled", stopwatch.Elapsed);
+        }
+
         private static bool IsNetworkInterfaceAvailable()
         {
             try
@@ -179,6 +254,187 @@ namespace UrlMonitor
             {
                 // If the interface list cannot be read, let the probes decide.
                 return true;
+            }
+        }
+
+        private async Task<AttemptResult> TryFullAsync(Uri uri, CancellationToken cancellationToken)
+        {
+            try
+            {
+                using (CancellationTokenSource timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
+                using (HttpRequestMessage request = new HttpRequestMessage(HttpMethod.Get, uri))
+                {
+                    timeoutCts.CancelAfter(_requestTimeout);
+
+                    using (HttpResponseMessage response = await _client
+                        .SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeoutCts.Token)
+                        .ConfigureAwait(false))
+                    {
+                        int statusCode = (int)response.StatusCode;
+                        bool healthy = statusCode >= 200 && statusCode < 400;
+                        return new AttemptResult(
+                            healthy ? AttemptKind.Online : AttemptKind.OfflineResponse,
+                            "HTTP " + statusCode);
+                    }
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                if (cancellationToken.IsCancellationRequested)
+                {
+                    return new AttemptResult(AttemptKind.Cancelled, "Cancelled");
+                }
+
+                return new AttemptResult(AttemptKind.NoResponse, "Request timed out");
+            }
+            catch (Exception)
+            {
+                if (cancellationToken.IsCancellationRequested)
+                {
+                    return new AttemptResult(AttemptKind.Cancelled, "Cancelled");
+                }
+
+                return new AttemptResult(AttemptKind.NoResponse, "No HTTP response");
+            }
+        }
+
+        private async Task<AttemptResult> TryAnyHttpResponseAsync(Uri uri, CancellationToken cancellationToken)
+        {
+            try
+            {
+                using (CancellationTokenSource timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
+                using (HttpRequestMessage request = new HttpRequestMessage(HttpMethod.Get, uri))
+                {
+                    timeoutCts.CancelAfter(_requestTimeout);
+
+                    using (HttpResponseMessage response = await _client
+                        .SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeoutCts.Token)
+                        .ConfigureAwait(false))
+                    {
+                        // Any HTTP response, including 4xx/5xx, proves the host is reachable.
+                        return new AttemptResult(AttemptKind.Online, "HTTP " + (int)response.StatusCode);
+                    }
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                if (cancellationToken.IsCancellationRequested)
+                {
+                    return new AttemptResult(AttemptKind.Cancelled, "Cancelled");
+                }
+
+                return new AttemptResult(AttemptKind.NoResponse, "Request timed out");
+            }
+            catch (Exception)
+            {
+                if (cancellationToken.IsCancellationRequested)
+                {
+                    return new AttemptResult(AttemptKind.Cancelled, "Cancelled");
+                }
+
+                return new AttemptResult(AttemptKind.NoResponse, "No HTTP response");
+            }
+        }
+
+        private async Task<AttemptResult> TryReachableAsync(MonitorTarget target, CancellationToken cancellationToken)
+        {
+            // Reachable means either a ping reply from the host/IP or any HTTP response from
+            // the URL. Both run together and the first success wins.
+            Task<bool> pingTask = SafePingAsync(target.PingHost, cancellationToken);
+            Task<AttemptResult> httpTask = TryAnyHttpResponseAsync(target.HttpUri, cancellationToken);
+
+            Task first = await Task.WhenAny(pingTask, httpTask).ConfigureAwait(false);
+            if (cancellationToken.IsCancellationRequested)
+            {
+                return new AttemptResult(AttemptKind.Cancelled, "Cancelled");
+            }
+
+            if (first == pingTask)
+            {
+                bool pingOk = await pingTask.ConfigureAwait(false);
+                if (cancellationToken.IsCancellationRequested)
+                {
+                    return new AttemptResult(AttemptKind.Cancelled, "Cancelled");
+                }
+
+                if (pingOk)
+                {
+                    return new AttemptResult(AttemptKind.Online, "Ping reply");
+                }
+
+                AttemptResult http = await httpTask.ConfigureAwait(false);
+                if (cancellationToken.IsCancellationRequested || http.Kind == AttemptKind.Cancelled)
+                {
+                    return new AttemptResult(AttemptKind.Cancelled, "Cancelled");
+                }
+
+                if (http.Kind == AttemptKind.Online)
+                {
+                    return http;
+                }
+
+                return new AttemptResult(AttemptKind.NoResponse, "No ping reply and no HTTP response");
+            }
+            else
+            {
+                AttemptResult http = await httpTask.ConfigureAwait(false);
+                if (cancellationToken.IsCancellationRequested || http.Kind == AttemptKind.Cancelled)
+                {
+                    return new AttemptResult(AttemptKind.Cancelled, "Cancelled");
+                }
+
+                if (http.Kind == AttemptKind.Online)
+                {
+                    return http;
+                }
+
+                bool pingOk = await pingTask.ConfigureAwait(false);
+                if (cancellationToken.IsCancellationRequested)
+                {
+                    return new AttemptResult(AttemptKind.Cancelled, "Cancelled");
+                }
+
+                if (pingOk)
+                {
+                    return new AttemptResult(AttemptKind.Online, "Ping reply");
+                }
+
+                return new AttemptResult(AttemptKind.NoResponse, "No HTTP response and no ping reply");
+            }
+        }
+
+        private async Task<bool> SafePingAsync(string host, CancellationToken cancellationToken)
+        {
+            if (string.IsNullOrEmpty(host) || cancellationToken.IsCancellationRequested)
+            {
+                return false;
+            }
+
+            try
+            {
+                Func<string, CancellationToken, Task<bool>> pingDelegate = _pingHost ?? DefaultPingAsync;
+                Task<bool> pingTask = pingDelegate(host, cancellationToken);
+                if (pingTask == null)
+                {
+                    return false;
+                }
+
+                bool success = await pingTask.ConfigureAwait(false);
+                return success && !cancellationToken.IsCancellationRequested;
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+        }
+
+        private async Task<bool> DefaultPingAsync(string host, CancellationToken cancellationToken)
+        {
+            using (Ping ping = new Ping())
+            {
+                PingReply reply = await ping.SendPingAsync(host, (int)_pingTimeout.TotalMilliseconds)
+                    .ConfigureAwait(false);
+                return reply != null && reply.Status == IPStatus.Success;
             }
         }
 

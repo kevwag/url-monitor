@@ -6,3 +6,6 @@
 # Windows shell files
 Thumbs.db
 desktop.ini
+
+# Locally auto-provisioned Inno Setup compiler (see build-installer.ps1)
+tools/InnoSetup/
